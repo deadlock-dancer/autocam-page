@@ -154,8 +154,9 @@
     // ===========================================
 
     const INTERVAL_MS = 10000; // هر ۱۰ ثانیه
-    const MAX_EDGE = 1920;     // کیفیت 1080p
-    const JPEG_QUALITY = 0.90;
+    const MAX_EDGE = 3072;     // وضوح بالاتر برای خوانایی متن
+    const JPEG_QUALITY = 0.93;
+    const MAX_BYTES = 2.8 * 1024 * 1024; // سقف حدود ۲.۸ مگابایت
 
     const video = document.getElementById("preview");
     const canvas = document.getElementById("canvas");
@@ -229,8 +230,8 @@
           stream = await navigator.mediaDevices.getUserMedia({
             video: {
               facingMode: { exact: "environment" },
-              width: { ideal: 1920 },
-              height: { ideal: 1080 }
+              width: { ideal: 3840 },
+              height: { ideal: 2160 }
             },
             audio: false
           });
@@ -238,8 +239,8 @@
           stream = await navigator.mediaDevices.getUserMedia({
             video: {
               facingMode: { ideal: "environment" },
-              width: { ideal: 1920 },
-              height: { ideal: 1080 }
+              width: { ideal: 3840 },
+              height: { ideal: 2160 }
             },
             audio: false
           });
@@ -285,7 +286,23 @@
       return { start: s.getTime(), end: e.getTime() };
     }
 
+    function blobToBase64Raw(blob) {
+      return new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onloadend = () => {
+          const res = String(reader.result || "");
+          resolve(res.split(",")[1] || "");
+        };
+        reader.onerror = () => reject(reader.error || new Error("read error"));
+        reader.readAsDataURL(blob);
+      });
+    }
+
     function blobToScaledBase64(blob) {
+      const isJpeg = !blob.type || blob.type === "image/jpeg" || blob.type === "image/jpg";
+      if (isJpeg && blob.size > 0 && blob.size <= MAX_BYTES) {
+        return blobToBase64Raw(blob);
+      }
       return new Promise((resolve, reject) => {
         const url = URL.createObjectURL(blob);
         const img = new Image();
@@ -299,12 +316,25 @@
             w = Math.round(w * ratio);
             h = Math.round(h * ratio);
           }
-          canvas.width = w;
-          canvas.height = h;
           const ctx = canvas.getContext("2d");
-          ctx.drawImage(img, 0, 0, w, h);
-          const dataUrl = canvas.toDataURL("image/jpeg", JPEG_QUALITY);
-          resolve(dataUrl.split(",")[1]);
+          let best = "";
+          for (const scale of [1, 0.85, 0.72]) {
+            const tw = Math.round(w * scale);
+            const th = Math.round(h * scale);
+            if (Math.max(tw, th) < 1280 && scale < 1) break;
+            canvas.width = tw;
+            canvas.height = th;
+            ctx.drawImage(img, 0, 0, tw, th);
+            for (const q of [JPEG_QUALITY, 0.86, 0.80]) {
+              const b64 = canvas.toDataURL("image/jpeg", q).split(",")[1];
+              best = b64;
+              if (b64.length * 0.75 <= MAX_BYTES) {
+                resolve(b64);
+                return;
+              }
+            }
+          }
+          resolve(best);
         };
         img.onerror = (e) => {
           URL.revokeObjectURL(url);
@@ -333,7 +363,7 @@
           try {
             const blob = await Promise.race([
               imageCapture.takePhoto(),
-              new Promise((_, rej) => setTimeout(() => rej(new Error("timeout")), 4000))
+              new Promise((_, rej) => setTimeout(() => rej(new Error("timeout")), 6000))
             ]);
             base64 = await blobToScaledBase64(blob);
           } catch (_) {
@@ -351,7 +381,8 @@
         capturedCount += 1;
         uploadQueue.push({ fileName, imageBase64: base64 });
         updateCounters();
-        setStatus(`در حال عکاسی... آخرین عکس: ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`);
+        const approxMb = ((base64.length * 0.75) / (1024 * 1024)).toFixed(2);
+        setStatus(`در حال عکاسی... آخرین عکس: ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())} (~${approxMb} MB)`);
         drainUploadQueue();
       } catch (err) {
         errorText.textContent = "خطا در ثبت عکس: " + err.message;
