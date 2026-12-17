@@ -1,0 +1,471 @@
+<!DOCTYPE html>
+<html lang="fa" dir="rtl">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>عکاسی خودکار درایو</title>
+  <style>
+    * { box-sizing: border-box; font-family: system-ui, -apple-system, Tahoma, sans-serif; }
+    body {
+      margin: 0;
+      padding: 16px;
+      background: #0f172a;
+      color: #f8fafc;
+      display: flex;
+      justify-content: center;
+    }
+    .app {
+      width: 100%;
+      max-width: 440px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+    .preview-box {
+      position: relative;
+      width: 100%;
+      aspect-ratio: 16 / 9;
+      background: #000;
+      border-radius: 14px;
+      overflow: hidden;
+      border: 1px solid #334155;
+    }
+    video {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+    }
+    .card {
+      background: #1e293b;
+      border-radius: 14px;
+      padding: 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      border: 1px solid #334155;
+    }
+    .row {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 12px;
+    }
+    label {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      font-size: 14px;
+      color: #cbd5e1;
+    }
+    input[type="time"] {
+      width: 100%;
+      padding: 12px;
+      border-radius: 10px;
+      border: 1px solid #475569;
+      background: #0f172a;
+      color: #fff;
+      font-size: 18px;
+      text-align: center;
+      direction: ltr;
+    }
+    button {
+      width: 100%;
+      padding: 15px;
+      border: none;
+      border-radius: 12px;
+      font-size: 17px;
+      font-weight: bold;
+      cursor: pointer;
+      color: #fff;
+      background: #16a34a;
+    }
+    button.stop { background: #dc2626; }
+    .status {
+      font-size: 14px;
+      line-height: 1.7;
+      color: #e2e8f0;
+      background: #0f172a;
+      border-radius: 10px;
+      padding: 10px 12px;
+    }
+    .stats {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 8px;
+      text-align: center;
+    }
+    .stat-box {
+      background: #0f172a;
+      border-radius: 10px;
+      padding: 8px;
+    }
+    .stat-num { font-size: 20px; font-weight: bold; }
+    .stat-lbl { font-size: 12px; color: #94a3b8; }
+    .ok { color: #4ade80; }
+    .warn { color: #fbbf24; }
+    .err { color: #f87171; font-size: 12px; margin-top: 6px; word-break: break-word; }
+  </style>
+</head>
+<body>
+  <div class="app">
+    <div class="preview-box">
+      <video id="preview" autoplay playsinline muted></video>
+    </div>
+
+    <div class="card">
+      <div class="row">
+        <label>
+          زمان شروع
+          <input type="time" id="startTime" />
+        </label>
+        <label>
+          زمان پایان
+          <input type="time" id="endTime" />
+        </label>
+      </div>
+      <button id="toggleBtn">شروع برنامه‌ریزی</button>
+    </div>
+
+    <div class="card">
+      <div class="status" id="statusText">وضعیت: آماده</div>
+      <div class="stats">
+        <div class="stat-box">
+          <div class="stat-num" id="capturedNum">0</div>
+          <div class="stat-lbl">گرفته‌شده</div>
+        </div>
+        <div class="stat-box">
+          <div class="stat-num ok" id="uploadedNum">0</div>
+          <div class="stat-lbl">آپلودشده</div>
+        </div>
+        <div class="stat-box">
+          <div class="stat-num warn" id="queueNum">0</div>
+          <div class="stat-lbl">در صف</div>
+        </div>
+      </div>
+      <div class="err" id="errorText"></div>
+    </div>
+  </div>
+
+  <canvas id="canvas" style="display:none;"></canvas>
+
+  <script>
+    // ================= تنظیمات =================
+    const SCRIPT_URL = "https://script.google.com/macros/s/AKfycbzPGnukgeMA3sVYTUU6TtmnvD0kcT2VwmzjFqQiIj9jM8AAK-Cac5zb0yjmxSaJzzziOA/exec";
+    const SECRET_TOKEN = "123";
+    // ===========================================
+
+    const INTERVAL_MS = 10000; // هر ۱۰ ثانیه
+    const MAX_EDGE = 1920;     // کیفیت 1080p
+    const JPEG_QUALITY = 0.90;
+
+    const video = document.getElementById("preview");
+    const canvas = document.getElementById("canvas");
+    const startInput = document.getElementById("startTime");
+    const endInput = document.getElementById("endTime");
+    const toggleBtn = document.getElementById("toggleBtn");
+    const statusText = document.getElementById("statusText");
+    const capturedNum = document.getElementById("capturedNum");
+    const uploadedNum = document.getElementById("uploadedNum");
+    const queueNum = document.getElementById("queueNum");
+    const errorText = document.getElementById("errorText");
+
+    let stream = null;
+    let imageCapture = null;
+    let useStillCapture = true;
+    let wakeLock = null;
+    let running = false;
+    let tickTimer = null;
+    let startMs = 0;
+    let endMs = 0;
+    let nextShotMs = 0;
+    let seq = 0;
+    let capturedCount = 0;
+    let uploadedCount = 0;
+    let uploadQueue = [];
+    let isUploading = false;
+    let isTakingPhoto = false;
+
+    function pad(n, len = 2) {
+      return String(n).padStart(len, "0");
+    }
+
+    function setDefaultTimes() {
+      const now = new Date();
+      const s = new Date(now.getTime() + 60 * 1000);
+      const e = new Date(now.getTime() + 16 * 60 * 1000);
+      startInput.value = `${pad(s.getHours())}:${pad(s.getMinutes())}`;
+      endInput.value = `${pad(e.getHours())}:${pad(e.getMinutes())}`;
+    }
+
+    function updateCounters() {
+      capturedNum.textContent = capturedCount;
+      uploadedNum.textContent = uploadedCount;
+      queueNum.textContent = uploadQueue.length;
+    }
+
+    function setStatus(msg) {
+      statusText.textContent = "وضعیت: " + msg;
+    }
+
+    async function requestWakeLock() {
+      try {
+        if ("wakeLock" in navigator && !wakeLock) {
+          wakeLock = await navigator.wakeLock.request("screen");
+          wakeLock.addEventListener("release", () => { wakeLock = null; });
+        }
+      } catch (_) {}
+    }
+
+    document.addEventListener("visibilitychange", () => {
+      if (document.visibilityState === "visible" && (running || uploadQueue.length > 0)) {
+        requestWakeLock();
+      }
+    });
+
+    async function initCamera() {
+      if (stream) return true;
+      errorText.textContent = "";
+      try {
+        try {
+          stream = await navigator.mediaDevices.getUserMedia({
+            video: {
+              facingMode: { exact: "environment" },
+              width: { ideal: 1920 },
+              height: { ideal: 1080 }
+            },
+            audio: false
+          });
+        } catch (_) {
+          stream = await navigator.mediaDevices.getUserMedia({
+            video: {
+              facingMode: { ideal: "environment" },
+              width: { ideal: 1920 },
+              height: { ideal: 1080 }
+            },
+            audio: false
+          });
+        }
+
+        video.srcObject = stream;
+        await video.play();
+
+        const track = stream.getVideoTracks()[0];
+        try {
+          await track.applyConstraints({ advanced: [{ focusMode: "continuous" }] });
+        } catch (_) {}
+
+        if ("ImageCapture" in window) {
+          imageCapture = new ImageCapture(track);
+        }
+        return true;
+      } catch (err) {
+        errorText.textContent = "خطای دسترسی به دوربین: " + err.message;
+        return false;
+      }
+    }
+
+    function parseSchedule() {
+      if (!startInput.value || !endInput.value) {
+        alert("لطفاً زمان شروع و پایان را انتخاب کنید.");
+        return null;
+      }
+      const [sh, sm] = startInput.value.split(":").map(Number);
+      const [eh, em] = endInput.value.split(":").map(Number);
+
+      const now = new Date();
+      const s = new Date(now.getFullYear(), now.getMonth(), now.getDate(), sh, sm, 0, 0);
+      const e = new Date(now.getFullYear(), now.getMonth(), now.getDate(), eh, em, 0, 0);
+
+      if (e.getTime() <= s.getTime()) {
+        e.setDate(e.getDate() + 1);
+      }
+      if (e.getTime() <= Date.now()) {
+        alert("زمان پایان گذشته است. ساعت جدید انتخاب کنید.");
+        return null;
+      }
+      return { start: s.getTime(), end: e.getTime() };
+    }
+
+    function blobToScaledBase64(blob) {
+      return new Promise((resolve, reject) => {
+        const url = URL.createObjectURL(blob);
+        const img = new Image();
+        img.onload = () => {
+          URL.revokeObjectURL(url);
+          let w = img.naturalWidth;
+          let h = img.naturalHeight;
+          const longEdge = Math.max(w, h);
+          if (longEdge > MAX_EDGE) {
+            const ratio = MAX_EDGE / longEdge;
+            w = Math.round(w * ratio);
+            h = Math.round(h * ratio);
+          }
+          canvas.width = w;
+          canvas.height = h;
+          const ctx = canvas.getContext("2d");
+          ctx.drawImage(img, 0, 0, w, h);
+          const dataUrl = canvas.toDataURL("image/jpeg", JPEG_QUALITY);
+          resolve(dataUrl.split(",")[1]);
+        };
+        img.onerror = (e) => {
+          URL.revokeObjectURL(url);
+          reject(e);
+        };
+        img.src = url;
+      });
+    }
+
+    function captureFromVideoFrame() {
+      const w = video.videoWidth || 1920;
+      const h = video.videoHeight || 1080;
+      canvas.width = w;
+      canvas.height = h;
+      const ctx = canvas.getContext("2d");
+      ctx.drawImage(video, 0, 0, w, h);
+      return canvas.toDataURL("image/jpeg", JPEG_QUALITY).split(",")[1];
+    }
+
+    async function takeOneShot() {
+      if (isTakingPhoto) return;
+      isTakingPhoto = true;
+      try {
+        let base64 = null;
+        if (useStillCapture && imageCapture) {
+          try {
+            const blob = await Promise.race([
+              imageCapture.takePhoto(),
+              new Promise((_, rej) => setTimeout(() => rej(new Error("timeout")), 4000))
+            ]);
+            base64 = await blobToScaledBase64(blob);
+          } catch (_) {
+            useStillCapture = false;
+            base64 = captureFromVideoFrame();
+          }
+        } else {
+          base64 = captureFromVideoFrame();
+        }
+
+        const d = new Date();
+        seq += 1;
+        const fileName = `IMG_${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}_${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}_${pad(seq, 3)}.jpg`;
+
+        capturedCount += 1;
+        uploadQueue.push({ fileName, imageBase64: base64 });
+        updateCounters();
+        setStatus(`در حال عکاسی... آخرین عکس: ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`);
+        drainUploadQueue();
+      } catch (err) {
+        errorText.textContent = "خطا در ثبت عکس: " + err.message;
+      } finally {
+        isTakingPhoto = false;
+      }
+    }
+
+    async function drainUploadQueue() {
+      if (isUploading) return;
+      isUploading = true;
+
+      while (uploadQueue.length > 0) {
+        const item = uploadQueue[0];
+        try {
+          const resp = await fetch(SCRIPT_URL, {
+            method: "POST",
+            headers: { "Content-Type": "text/plain;charset=utf-8" },
+            body: JSON.stringify({
+              token: SECRET_TOKEN,
+              fileName: item.fileName,
+              imageBase64: item.imageBase64
+            }),
+            redirect: "follow"
+          });
+          const data = await resp.json();
+          if (!data.ok) {
+            throw new Error(data.error || "Drive error");
+          }
+          uploadQueue.shift();
+          uploadedCount += 1;
+          errorText.textContent = "";
+          updateCounters();
+        } catch (err) {
+          errorText.textContent = "خطای موقت آپلود (تلاش مجدد خودکار): " + err.message;
+          await new Promise((r) => setTimeout(r, 3000));
+        }
+      }
+
+      isUploading = false;
+      if (!running && capturedCount > 0) {
+        setStatus("تمام عکس‌ها با موفقیت در Google Drive آپلود شدند.");
+      }
+    }
+
+    function stopSchedule(finishedNaturally = false) {
+      running = false;
+      if (tickTimer) {
+        clearInterval(tickTimer);
+        tickTimer = null;
+      }
+      toggleBtn.textContent = "شروع برنامه‌ریزی";
+      toggleBtn.classList.remove("stop");
+      startInput.disabled = false;
+      endInput.disabled = false;
+
+      if (uploadQueue.length > 0) {
+        setStatus(finishedNaturally
+          ? `عکاسی تمام شد؛ در حال آپلود ${uploadQueue.length} عکس باقی‌مانده...`
+          : `متوقف شد؛ در حال آپلود ${uploadQueue.length} عکس باقی‌مانده...`);
+      } else {
+        setStatus(finishedNaturally ? "عملیات و آپلود تمام عکس‌ها کامل شد." : "متوقف شد.");
+      }
+    }
+
+    async function startSchedule() {
+      const sched = parseSchedule();
+      if (!sched) return;
+
+      const camOk = await initCamera();
+      if (!camOk) return;
+      await requestWakeLock();
+
+      startMs = sched.start;
+      endMs = sched.end;
+      nextShotMs = Math.max(startMs, Date.now());
+      running = true;
+
+      toggleBtn.textContent = "توقف عملیات";
+      toggleBtn.classList.add("stop");
+      startInput.disabled = true;
+      endInput.disabled = true;
+
+      tickTimer = setInterval(() => {
+        if (!running) return;
+        const now = Date.now();
+
+        if (now > endMs) {
+          stopSchedule(true);
+          return;
+        }
+        if (now < startMs) {
+          const leftSec = Math.ceil((startMs - now) / 1000);
+          setStatus(`در انتظار زمان شروع (${startInput.value}) — ${leftSec} ثانیه مانده`);
+          return;
+        }
+        if (now >= nextShotMs) {
+          nextShotMs += INTERVAL_MS;
+          if (nextShotMs < now) nextShotMs = now + INTERVAL_MS;
+          takeOneShot();
+        }
+      }, 250);
+    }
+
+    toggleBtn.addEventListener("click", () => {
+      if (running) {
+        stopSchedule(false);
+      } else {
+        startSchedule();
+      }
+    });
+
+    setDefaultTimes();
+    initCamera();
+  </script>
+</body>
+</html>
